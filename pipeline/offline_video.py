@@ -63,7 +63,8 @@ class FaceSwapPipeline:
 
     def load_source_embedding(self, source_bgr: np.ndarray) -> np.ndarray:
         emb = self.embedder.embed(source_bgr)
-        return self.temporal.smooth_embedding(self.state, emb) or emb
+        smoothed = self.temporal.smooth_embedding(self.state, emb)
+        return emb if smoothed is None else smoothed
 
     def process_frame(self, frame_bgr: np.ndarray, source_embedding: np.ndarray, source_face_bgr: np.ndarray) -> np.ndarray:
         faces = self.detector.detect(frame_bgr)
@@ -81,7 +82,8 @@ class FaceSwapPipeline:
             face.similarity = float(np.dot(face.embedding, source_embedding))
             x1, y1, x2, y2 = face.bbox
             area = max(1, (x2 - x1) * (y2 - y1))
-            face.quality = float(min(1.0, area / float(frame_bgr.shape[0] * frame_bgr.shape[1] + 1e-6)))
+            frame_area = max(float(frame_bgr.shape[0] * frame_bgr.shape[1]), 1e-6)
+            face.quality = float(min(1.0, area / frame_area))
 
         best = max(faces, key=lambda f: 0.6 * f.similarity + 0.4 * f.quality)
         yaw, _, _ = best.yaw_pitch_roll
@@ -142,12 +144,24 @@ def run_offline_video(
 
     writer = make_video_writer(output_path, fps=fps, frame_size=(width, height))
     try:
-        iterator: Any = range(frames) if frames > 0 else iter(int, 1)
-        for _ in tqdm(iterator, desc="Processing", total=frames if frames > 0 else None):
-            ok, frame = cap.read()
-            if not ok:
-                break
-            writer.write(pipeline.process_frame(frame, source_embedding, source_img))
+        if frames > 0:
+            iterator: Any = tqdm(range(frames), desc="Processing")
+            for _ in iterator:
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                writer.write(pipeline.process_frame(frame, source_embedding, source_img))
+        else:
+            progress = tqdm(desc="Processing", unit="frame")
+            try:
+                while True:
+                    ok, frame = cap.read()
+                    if not ok:
+                        break
+                    writer.write(pipeline.process_frame(frame, source_embedding, source_img))
+                    progress.update(1)
+            finally:
+                progress.close()
     finally:
         cap.release()
         writer.release()
